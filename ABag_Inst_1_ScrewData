@@ -1,0 +1,150 @@
+import psycopg
+import time
+import datetime
+
+from pycomm3 import LogixDriver
+
+PLC = LogixDriver('10.132.210.107')
+
+while True:
+    try:
+        PLC_connectionresult = PLC.open()
+
+        if PLC_connectionresult:
+            print("PLC connected successfully")
+            break
+        else:
+            print("PLC did not connect, retrying in 5 seconds...")
+
+    except Exception as e:
+        print(f"Error connecting to PLC: {e}")
+
+    time.sleep(5)
+
+while True:
+    try:
+        # Connect to my PostgreSQL database (Raspberry Pi 5 on Paul's desk)
+        DB = psycopg.connect(
+            host="10.132.3.112",
+            dbname="XNF_ABag_Inst_1",
+            user="adm1n",
+            password="adm1n123"
+        )
+
+        print("Database connected successfully")
+        break
+
+    except Exception as e:
+        print(f"Error connecting to database: {e}")
+        time.sleep(5)
+
+RESULT_MAP = {
+    0: "Not Set",
+    1: "Fail",
+    2: "Pass"
+}
+
+last_trigger_state = False
+
+print("Starting data collection...")
+
+def read_data_from_plc():
+
+    if not PLC.read('Python_Trigger').value:
+        return None  # No new data to read
+    
+    data = {}
+
+    raw_date = PLC.read('DateString').value
+    raw_time = PLC.read('TimeString').value
+
+    # Convert date from M/D/YYY to YYYY-MM-DD format
+    build_date = datetime.datetime.strptime(raw_date, "%m-%d-%Y").date()
+
+    # Convert time string to TIME object
+    build_time = datetime.datetime.strptime(raw_time, "%H:%M:%S").time()
+
+    # Read data from PLC
+    data['build_string'] = PLC.read('InsideBuildString').value
+    data['build_date'] = build_date
+    data['build_time'] = build_time
+    data['cycle_result'] = RESULT_MAP.get(PLC.read('Python.CycleResult').value, "Unknown")
+
+    for i in range(1, 13):
+        result_tag = f'Python.Screw[{i}].Result'
+        torque_tag = f'Python.Screw[{i}].Torque'
+        angle_tag = f'Python.Screw[{i}].Angle'
+
+        data[f'screw{i}_result'] = RESULT_MAP.get(PLC.read(result_tag).value, "Unknown")
+        data[f'screw{i}_torque'] = PLC.read(torque_tag).value
+        data[f'screw{i}_angle'] = PLC.read(angle_tag).value
+
+    return data
+
+def save_data_to_database(data):
+
+    query = """
+    INSERT INTO part_data (
+        build_string, build_date, build_time, cycle_result,
+        screw1_result, screw1_torque, screw1_angle,
+        screw2_result, screw2_torque, screw2_angle,
+        screw3_result, screw3_torque, screw3_angle,
+        screw4_result, screw4_torque, screw4_angle,
+        screw5_result, screw5_torque, screw5_angle,
+        screw6_result, screw6_torque, screw6_angle,
+        screw7_result, screw7_torque, screw7_angle,
+        screw8_result, screw8_torque, screw8_angle,
+        screw9_result, screw9_torque, screw9_angle,
+        screw10_result, screw10_torque, screw10_angle,
+        screw11_result, screw11_torque, screw11_angle,
+        screw12_result, screw12_torque, screw12_angle
+    )
+    
+    VALUES (
+        %(build_string)s, %(build_date)s, %(build_time)s, %(cycle_result)s,
+        %(screw1_result)s, %(screw1_torque)s, %(screw1_angle)s,
+        %(screw2_result)s, %(screw2_torque)s, %(screw2_angle)s,
+        %(screw3_result)s, %(screw3_torque)s, %(screw3_angle)s,
+        %(screw4_result)s, %(screw4_torque)s, %(screw4_angle)s,
+        %(screw5_result)s, %(screw5_torque)s, %(screw5_angle)s,
+        %(screw6_result)s, %(screw6_torque)s, %(screw6_angle)s,
+        %(screw7_result)s, %(screw7_torque)s, %(screw7_angle)s,
+        %(screw8_result)s, %(screw8_torque)s, %(screw8_angle)s,
+        %(screw9_result)s, %(screw9_torque)s, %(screw9_angle)s,
+        %(screw10_result)s, %(screw10_torque)s, %(screw10_angle)s,
+        %(screw11_result)s, %(screw11_torque)s, %(screw11_angle)s,
+        %(screw12_result)s, %(screw12_torque)s, %(screw12_angle)s
+    )
+    """
+
+    #open a database cursor, execute the query, and commit the changes
+    try:
+        with DB.cursor() as cursor:
+            cursor.execute(query, data)
+
+        DB.commit()
+        print("Data saved to database successfully") # can delete this line later, just for testing
+        return True
+
+    except Exception as e:
+        DB.rollback() # Undo the current transaction if the database insert fails
+        print(f"Error saving data to database: {e}")
+        return False
+
+while True:
+
+    try:
+        current_trigger = PLC.read('Python_Trigger').value
+
+        if current_trigger and not last_trigger_state:
+            # Trigger has just been activated
+            data = read_data_from_plc()
+
+            if data:
+                save_data_to_database(data)
+        last_trigger_state = current_trigger
+
+
+    except Exception as e:
+        print(f"Main loop error: {e}")
+    time.sleep(0.1)  # Adjust the sleep time as needed to control the loop frequency
